@@ -14,6 +14,8 @@ Reference: [Image-Line MIDI scripting manual](https://www.image-line.com/fl-stud
 
 ## What the prototypes settled
 
+The original implementation shared a daemon with the old bridge. FL Live now owns the ALSA ports through `fl-live-midi.service` and bundles the existing FL controller base. Codex, Claude and Hermes use the same stdio server and live-operation lock.
+
 | Original idea | Decision and evidence |
 | --- | --- |
 | Confirm everything through FL's MIDI menus | Use MIDI for navigation. A second Browser menu selection worked intermittently in the background. Confirm a checked menu row with a message addressed to its FL window. |
@@ -22,9 +24,15 @@ Reference: [Image-Line MIDI scripting manual](https://www.image-line.com/fl-stud
 | Reverse engineer all FLP automation links | Unnecessary for supported live controls. FL creates the link. Import the envelope in its editor and export it again to verify. File builds can reuse existing links. |
 | Look for a Save command | FL's MIDI transport Save action worked. It cannot prove the path. Explicit Save As can verify the resulting file. Leave warnings, including trial-plugin lock warnings, to the user. |
 
-## Remaining work toward complete control
+## Roadmap verification on FL Studio 26.2.1
 
-1. **Live Playlist editing.** The tested scripting modules expose track controls and time selection. We found no reliable way to enumerate arbitrary live clip instances and read their exact start, duration, source offset and lane. A pointer position alone changes meaning with scroll, snap, zoom, grouping and track height. First establish a read path and compare it with a saved fixture at different zoom levels. Then test one insertion, a move and deletion against before/after clip lists, including overlapping clips and multiple arrangements. Keep exact placements in the explicit file builder until this works.
-2. **Broader instrument and note editing.** Support more than adding missing notes, beginning with an inspectable note list and a bounded replacement that preserves per-note properties. Add a verified insert destination for buses without an instrument. Test locked template routing and duplicate preset names. Plugin-specific library browsers need individual adapters where the host exposes no parameter.
-3. **Desktop coverage.** Repeat the foreground-app check in the user's normal KDE Wayland session when convenient. Test detached editors, different scaling and translated menus before claiming support. A warning or unreadable menu should still stop the operation.
-4. **Recovery and balance.** A verified mix restore covers selected controls. Structural rollback would need a trustworthy edit history and a way to distinguish intervening human edits. Reference matching produces a gain plan. Apply only the chosen changes and measure a fresh render before deciding by ear.
+The [integration record](verification.md) describes the project fixtures and the checks behind these results.
+
+| Capability | Verified scope | Where the tool stops |
+| --- | --- | --- |
+| Playlist editing | Place, move and delete pattern, audio and automation instances. Move or delete whole groups. Address stacked clips by ID and isolate covered siblings with selection toggles. | Requires a focused, docked Playlist with addressable positions. Refuse ambiguous selections. Removing an automatic crossfade is opt-in and limited to a verified two-clip pair. |
+| Unsaved editing | Compare successive FL automatic backups without writing the open FLP. Verify individual changes, group deletion and receipt-based rollback. | A named project and fresh backups are required. An expired watch or missing backup cannot prove an edit succeeded. |
+| Notes and instruments | Inspect and replace bounded notes. Verify insert and slot identities, refuse ambiguous presets and protect linked routing. Load a local instrument into a new Kontakt 7 channel. | English menus and recognized layouts. Other plugins can require their own adapters. |
+| Desktop | Preserve foreground focus on KWin 6.8 with Wine X11 during background mix and stem renders. Verify docked and detached Kontakt at two scales. | Optional export guard. A locked desktop, unreadable menu or unexpected dialog needs attention. Native Wine Wayland menu capture was unreadable. |
+| Recovery | Verify mix restore and one-use rollback receipts for Playlist edits, note replacement and a Fruity Balance slot insertion. | These receipts cover specific operations. They cannot restore arbitrary plugin state or roll back unrelated work. |
+| Balance | Apply a gain plan and measure a fresh render against the target. | The controlled −3 dB test checks level changes. Listening decisions remain with the user. |

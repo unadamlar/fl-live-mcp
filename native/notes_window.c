@@ -2,6 +2,7 @@
 #define wmain fl_common_wmain
 #include "fl_window.c"
 #undef wmain
+#include "state_filename.h"
 
 static HWND piano_caption(void) {
     if (!IsWindowEnabled(main_window)) return NULL;
@@ -56,6 +57,8 @@ int wmain(int argc, wchar_t **argv) {
     } else if (argc == 4 && !wcscmp(action, L"result-present")) {
         printf("%d", !!result_form());
         ok = TRUE;
+    } else if (argc == 5 && (!wcscmp(action, L"score-save") || !wcscmp(action, L"score-open"))) {
+        ok = state_filename(argv[4], !wcscmp(action,L"score-save"), L".fsc", L"*.fsc");
     } else if (argc == 4 && !wcscmp(action, L"capture-result")) {
         ok = capture(result_memo());
     } else if (argc == 4 && !wcscmp(action, L"close-result")) {

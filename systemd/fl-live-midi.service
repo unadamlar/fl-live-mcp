@@ -1,0 +1,11 @@
+[Unit]
+Description=FL Live MIDI service
+
+[Service]
+WorkingDirectory=%h/Projects/fl-live-mcp
+ExecStart=%h/Projects/fl-live-mcp/.venv/bin/python -m fl_live.midi
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

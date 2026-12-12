@@ -34,7 +34,15 @@ FL must recognize an instrument, sampler or layer on the specified channel.
 When the target instrument is hidden by a Channel Rack filter, opening its
 Piano Roll can change the filter to reveal it. The tool supports patterns up to 10,000
 existing notes and note end positions up to 1,000,000 ticks. It does not expose
-arbitrary note deletion, replacement, per-note effect flags or playlist
-placement. If confirmation fails after invocation, inspect the Piano Roll
+arbitrary note deletion. If confirmation fails after invocation, inspect the Piano Roll
 before continuing. For the available score fields, see the
 [Image-Line Piano Roll scripting reference](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/pianoroll_scripting_api.htm).
+
+## Inspect and replace existing notes
+
+On FL Studio 26.2.1, call `fl_inspect_piano_notes` with the global channel index and one-based pattern index. The editor exports its current score to a temporary FSC file. The result includes a revision, indexed raw note properties and a continuation offset for scores larger than one page. The project stays open with its pending edits.
+
+Pass the returned project token and revision, the same channel and pattern, and an `edits` list to `fl_replace_piano_notes`. For example, `[{"index":0,"pitch":71,"tick":144,"velocity":80}]` changes three properties on one note. Each entry must address a distinct existing index. Velocity in this tool is the raw score byte in the supported range 1–127. The tool checks the original revision before importing and re-exports the score to compare all notes and other score data. FL can reorder notes after a timing change. Inspect again before using indices for a subsequent edit or after a failure.
+
+
+A verified replacement can return an `undo_receipt`. Call `fl_rollback_piano_notes` with that receipt and the same project token. It checks FL’s undo history and the current exported score, then reimports only the inverse note changes and verifies the result. A successful rollback consumes the receipt. The latest receipt per MIDI port stores the original values of changed fields in the user runtime directory. A receipt cannot undo note insertion. An original value outside the replacement limits can prevent generation of a receipt.

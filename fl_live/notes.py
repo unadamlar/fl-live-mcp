@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import secrets
 import time
@@ -16,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import windows as win
 from .bridge import call
+from .paths import settings_directory
 
 _HELPER = Path(__file__).resolve().parents[1] / "native/fl-notes-window.exe"
 _SCRIPT_LABEL = "Zebra Notes"
@@ -115,10 +115,7 @@ def _render(notes: list[PianoNote], ppq: int, job: str) -> str:
 
 
 def _script_path() -> Path:
-    prefix = win._wine_prefix()
-    settings = Path(os.environ.get(
-        "FL_SETTINGS", prefix / "drive_c/users/leb/Documents/Image-Line/FL Studio/Settings",
-    )).expanduser().resolve(strict=True)
+    settings = settings_directory()
     scripts = settings / "Piano roll scripts"
     scripts.mkdir(exist_ok=True)
     if scripts.is_symlink() or not scripts.is_dir():

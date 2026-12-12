@@ -1,9 +1,11 @@
-"""Install or remove only our marked suffix, preserving the existing controller."""
+"""Install the bundled FL controller or update its marked FL Live extension."""
 
 import argparse
 import hashlib
 import tempfile
 from pathlib import Path
+
+from fl_live.paths import settings_directory
 
 ROOT = Path(__file__).resolve().parent
 MARK = b"\n# BEGIN FL LIVE MCP "
@@ -49,25 +51,43 @@ def main():
         help="Explicit disposable test controller with alternate pairing",
     )
     args = parser.parse_args()
-    default = (
-        Path.home()
-        / ".wine/drive_c/users/leb/Documents/Image-Line/FL Studio/Settings/Hardware/FLStudioMCP/device_FLStudioMCP.py"
+    if args.test_controller:
+        path = args.test_controller.resolve(strict=True)
+        production = Path.home() / ".wine/drive_c/users"
+        if path.is_relative_to(production.resolve()) or any(
+            path == existing.resolve()
+            for existing in production.glob(
+                "*/Documents/Image-Line/FL Studio/Settings/Hardware/FLStudioMCP/device_FLStudioMCP.py"
+            )
+        ):
+            parser.error("Test mode cannot target the production controller")
+    else:
+        path = settings_directory() / "Hardware/FLStudioMCP/device_FLStudioMCP.py"
+    try:
+        before = path.read_bytes()
+    except FileNotFoundError:
+        if args.test_controller:
+            raise
+        if args.remove:
+            print("No controller installed", path)
+            return
+        before = None
+    source = (
+        (ROOT / "controller/device_base.py").read_bytes() if before is None else before
     )
-    path = (args.test_controller or default).resolve(strict=True)
-    if args.test_controller and path == default.resolve():
-        parser.error("Test mode cannot target the production controller")
-    before = path.read_bytes()
-    after = build(before, args.remove, bool(args.test_controller))
+    after = build(source, args.remove, bool(args.test_controller))
     if after == before:
         print("Already current", path)
         return
+    path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         f.write(after)
     tmp = Path(f.name)
     try:
-        tmp.chmod(path.stat().st_mode & 0o777)
-        if path.read_bytes() != before:
+        current = path.read_bytes() if path.exists() else None
+        if current != before:
             raise RuntimeError("Controller changed during install")
+        tmp.chmod(0o644 if before is None else path.stat().st_mode & 0o777)
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)

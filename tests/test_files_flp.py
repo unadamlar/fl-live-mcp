@@ -251,3 +251,87 @@ def test_external_json_spec_and_exclusive_publication(template):
     with pytest.raises(FileExistsError):
         build_song_file(str(template), str(target), str(spec))
     assert target.read_bytes() == saved
+
+
+def test_verify_stack_instances_and_active_arrangement(template):
+    from fl_live.playlist_edit import _result, _revision
+    from fl_live.playlist_records import compare_images, records, selected_arrangement
+
+    base = read_image(str(template))
+    half = len(base.playlist_blob(base.arrangements[0])) // 2
+    first = _starter_clip(half, 20481, 2, 0)
+    second = bytearray(first)
+    struct.pack_into("<I", second, 32, 3)
+
+    def image(clips, other=None, active=1):
+        data = b"".join(
+            frame_event(tag, base.payload(i))
+            for i, (tag, _, _) in enumerate(base.events)
+            if tag not in (99, 233, 241, 238, 239, 204, 236, 201, 212, 213, 98)
+        )
+        for index, blob in enumerate((first if other is None else other, clips)):
+            data += frame_event(99, struct.pack("<H", index))
+            data += frame_event(241, _text(f"Arrangement {index}"))
+            data += frame_event(233, bytes(blob))
+        data += frame_event(100, struct.pack("<H", active))
+        return ProjectImage(
+            template, base.data[:18] + struct.pack("<I", len(data)) + data
+        )
+
+    initial = image(first + second)
+    assert selected_arrangement(initial) == 1
+    assert list(records(initial)) == [(0, 2), (1, 2), (1, 3)]
+    rotated = image(second + first)
+    assert _revision(initial) != _revision(rotated)
+    assert compare_images(initial, rotated)["reordered_stacks"][0]["after"] == [3, 2]
+
+    def deleted(after):
+        return _result(initial, after, "delete", 1, 2, None, None, None, template)[
+            "verified"
+        ]
+
+    assert deleted(image(second))
+    assert not deleted(image(first))
+    assert not deleted(image(second, other=b""))
+    assert not deleted(image(second, active=0))
+    with pytest.raises(ValueError, match="Duplicate clip ID"):
+        records(image(first + first))
+    with pytest.raises(ValueError, match="selected arrangement"):
+        selected_arrangement(image(first, active=8))
+    moved = bytearray(first)
+    struct.pack_into("<I", moved, 0, 96)
+    struct.pack_into("<H", moved, 12, 497)
+    moved[19] |= 0xC0
+
+    def verified_move():
+        return _result(
+            initial, image(moved + second), "move", 1, 2, 3, 96, None, template
+        )["verified"]
+
+    assert verified_move()
+    moved[24] ^= 1
+    assert not verified_move()
+    assert not _result(image(first), initial, "place", 1, None, 2, 0, 2, template)[
+        "verified"
+    ]
+
+    def placed(raw, channel):
+        return _result(
+            image(first),
+            image(first + raw),
+            "place",
+            1,
+            None,
+            2,
+            0,
+            None,
+            template,
+            channel,
+        )["verified"]
+
+    assert not placed(second, 3)  # A pattern drawn under a stale automation caption.
+    for index in (2, 3):
+        clip = bytearray(second)
+        struct.pack_into("<H", clip, 6, index)
+        assert placed(clip, index)
+        assert not placed(clip, index + 1)

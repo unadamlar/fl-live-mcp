@@ -19,21 +19,11 @@ from statistics import median
 from PIL import Image
 
 from .bridge import call
+from .kde_focus import protect
+from .paths import wine_prefix as _wine_prefix
 
 NATIVE_HELPER = Path(__file__).resolve().parents[1] / "native" / "fl-window.exe"
-KEYS = {"return": 13, "escape": 27, "up": 38, "right": 39, "down": 40}
-
-
-def _wine_prefix() -> Path:
-    return (
-        Path(
-            os.environ.get("FL_LIVE_WINEPREFIX")
-            or os.environ.get("WINEPREFIX")
-            or Path.home() / ".wine"
-        )
-        .expanduser()
-        .resolve()
-    )
+KEYS = {"return": 13, "escape": 27, "up": 38, "right": 39, "left": 37, "down": 40}
 
 
 def _native(
@@ -256,9 +246,25 @@ def _navigate_popup_item(session, label, popup_count=1):
     raise RuntimeError(f"Could not highlight the FL menu item {label!r}.")
 
 
+def _kde_screen_locked():
+    if "KDE" not in os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":"):
+        return False
+    try:
+        result = subprocess.run(
+            ["gdbus", "call", "--session", "--dest", "org.freedesktop.ScreenSaver",
+             "--object-path", "/ScreenSaver", "--method", "org.freedesktop.ScreenSaver.GetActive"],
+            capture_output=True, timeout=1, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == b"(true,)"
+
+
 def _open_menu(session, label):
     _wait_for(lambda: session.count_popups() == 0, 4, "FL to close its previous menu")
     image = session.capture("capture-menubar")
+    if image.getbbox() is None and _kde_screen_locked():
+        raise RuntimeError("The FL menu image is blank and the KDE desktop is locked. Unlock it before retrying.")
     words = [
         word
         for line in _ocr(image, 7)
@@ -402,18 +408,19 @@ def _is_flp(path):
         return False
 
 
-def fl_save_as(path: str) -> dict:
-    """Save the open FL Studio project to a new absolute .flp path, then verify the file."""
+def fl_save_as(path: str, preserve_kde_focus: bool = False) -> dict:
+    """Save the open FL Studio project to a new absolute .flp path, then verify the file. On KDE 6.8, preserve_kde_focus temporarily blocks focus for all FL windows through KWin Window Rules and hides new FL menus and export dialogs. Use only with FL in the background."""
     target = _output_path(path, ".flp")
     _require_idle_project()
     session = _WindowSession.connect()
-    _open_save_dialog(session, export_wave=False)
-    _submit_file(session, target, "flp")
-    _wait_for(
-        lambda: session.run("studio-ready") == b"1" and _is_flp(target),
-        30,
-        "FL to write the project",
-    )
+    with protect(preserve_kde_focus):
+        _open_save_dialog(session, export_wave=False)
+        _submit_file(session, target, "flp")
+        _wait_for(
+            lambda: session.run("studio-ready") == b"1" and _is_flp(target),
+            30,
+            "FL to write the project",
+        )
     return {"path": str(target), "bytes": target.stat().st_size}
 
 
@@ -648,9 +655,10 @@ def _render_to_staging(session, stage_file, split, timeout):
 
 
 def fl_render_wav(
-    path: str, split_tracks: bool = False, timeout_seconds: int = 180
+    path: str, split_tracks: bool = False, timeout_seconds: int = 180,
+    preserve_kde_focus: bool = False,
 ) -> dict:
-    """Render the open FL Studio arrangement to WAV and optionally export its mixer stems."""
+    """Render the open FL Studio arrangement to WAV and optionally export its mixer stems. On KDE 6.8, preserve_kde_focus temporarily blocks focus for all FL windows through KWin Window Rules and hides new FL menus and export dialogs. Use only with FL in the background."""
     if not 10 <= timeout_seconds <= 900:
         raise ValueError("timeout_seconds must be between 10 and 900 per render pass.")
     target = _output_path(path, ".wav")
@@ -665,14 +673,15 @@ def fl_render_wav(
     stage = Path(tempfile.mkdtemp(prefix=".fl-render-", dir=target.parent))
     stage_file = stage / target.name
     try:
-        mix = _render_to_staging(session, stage_file, False, timeout_seconds)[0]
-        if split_tracks:
-            # Keep the mix path free for FL's second Save dialog, which would otherwise prompt.
-            mix = stage / ".mix.wav"
-            stage_file.rename(mix)
-            stems = _render_to_staging(session, stage_file, True, timeout_seconds)
-        else:
-            stems = []
+        with protect(preserve_kde_focus):
+            mix = _render_to_staging(session, stage_file, False, timeout_seconds)[0]
+            if split_tracks:
+                # Keep the mix path free for FL's second Save dialog, which would otherwise prompt.
+                mix = stage / ".mix.wav"
+                stage_file.rename(mix)
+                stems = _render_to_staging(session, stage_file, True, timeout_seconds)
+            else:
+                stems = []
         outputs = [
             (mix, target, _wave_info(mix)),
             *((stem, target.parent / stem.name, _wave_info(stem)) for stem in stems),

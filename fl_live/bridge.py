@@ -1,4 +1,4 @@
-"""Small loopback client for the installed flstudio-mcp v2 daemon."""
+"""Loopback client for the FL Live MIDI service."""
 
 import contextlib
 import contextvars
@@ -103,7 +103,7 @@ def fl_status(check_window: bool = True) -> dict:
         report["session"] = _send("studio_session", {}, 3)
         report["ready"] = not report["session"]["loading"]
         if check_window and report["ready"]:
-            from .windows import bind_window, _WindowSession
+            from .windows import bind_window, _kde_screen_locked, _WindowSession
 
             try:
                 with operation(), bind_window():
@@ -112,15 +112,16 @@ def fl_status(check_window: bool = True) -> dict:
                         != report["session"]["project_token"]
                     ):
                         raise RuntimeError("Project changed during the status check")
-                    report["window"] = dict(
-                        matched=True, title=_WindowSession.connect().title.strip()
-                    )
+                    window = _WindowSession.connect()
+                    report["window"] = dict(matched=True, title=window.title.strip())
+                    if _kde_screen_locked():
+                        report["window"]["kde_desktop_locked"] = True
             except Exception as exc:
                 report["window"] = dict(matched=False, reason=str(exc))
     except Exception as exc:
         report["error"] = str(exc)
         report["next"] = (
-            "Check systemctl --user status flstudio-mcp.service. If studio_session "
+            "Check systemctl --user status fl-live-midi.service. If studio_session "
             "is unknown, install the extension and reload the controller."
         )
     return report

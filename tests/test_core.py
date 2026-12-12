@@ -205,6 +205,7 @@ def test_save_leaves_warning_to_user(monkeypatch):
 
 
 def test_status_distinguishes_midi_from_window_failure(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     from fl_live import windows
 
     (tmp_path / "drive_c").mkdir()
@@ -217,3 +218,18 @@ def test_status_distinguishes_midi_from_window_failure(monkeypatch, tmp_path):
     assert status["ready"] and not status["window"]["matched"]
     assert "prefix" in status["window"]["reason"]
     assert "window" not in bridge.fl_status(check_window=False)
+
+
+def test_different_installed_presets_with_same_caption_stop_before_selection(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(studio, "_db", lambda: tmp_path)
+    for category in ("Effects", "Generators"):
+        preset = tmp_path / category / "Fruity" / "Fruity Wrapper.fst"
+        preset.parent.mkdir(parents=True)
+        preset.write_bytes(category.encode())
+    send = Mock()
+    monkeypatch.setattr(studio, "call", send)
+    with pytest.raises(ValueError, match="share this caption"):
+        studio.fl_insert_plugin("Generators/Fruity/Fruity Wrapper.fst")
+    send.assert_not_called()

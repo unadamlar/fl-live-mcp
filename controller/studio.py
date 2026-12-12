@@ -286,3 +286,96 @@ def _studio_mixer_tweak(p):
 _HANDLERS.update(
     {"studio_range": _studio_range, "studio_mixer_tweak": _studio_mixer_tweak}
 )
+
+
+def _playlist_hint(p):
+    _live_check_edit(stopped=True)
+    if ui.isInPopupMenu() or not ui.getFocused(midi.widPlaylist):
+        raise _ClientError("Focus the docked Playlist and close any open menus")
+    result = {"hint": _live_clip(ui.getHintMsg(), 128), "ppq": general.getRecPPQ(),
+              "ppb": general.getRecPPB(), "project_token": _project_token()}
+    if "tick" in p:
+        tick = _live_number(p["tick"], "tick", 0, 2147483647, True)
+        result["time_display"] = arrangement.currentTimeHint(1, tick)
+    return result
+
+
+_HANDLERS["studio_playlist_hint"] = _playlist_hint
+
+
+def _playlist_tool(p):
+    _playlist_hint(p)
+    tools = {"draw": midi.EETool_Pencil, "select": midi.EETool_Sel}
+    playlist.selectTool(tools[p["tool"]])
+    return {}
+
+
+_HANDLERS["studio_playlist_tool"] = _playlist_tool
+
+
+_undo_generation = 0
+_previous_refresh = OnRefresh
+
+
+def OnRefresh(flags):
+    global _undo_generation
+    if flags & 131072:
+        _undo_generation += 1
+    _previous_refresh(flags)
+
+
+def _playlist_history(p):
+    _live_check_edit(stopped=True)
+    return dict(generation=_undo_generation, pos=general.getUndoHistoryPos(), count=general.getUndoHistoryCount(),
+                last=general.getUndoHistoryLast(), hint=_live_clip(general.getUndoLevelHint(), 160))
+
+
+_HANDLERS["studio_playlist_history"] = _playlist_history
+
+
+def _playlist_undo_step(p):
+    state = _playlist_history(p)
+    if ui.isInPopupMenu() or not ui.getFocused(midi.widPlaylist) or state != p["expected"]:
+        raise _ClientError("The Playlist or undo history changed before rollback")
+    general.undoUp()
+    return {"requested": True}
+
+
+_HANDLERS["studio_playlist_undo_step"] = _playlist_undo_step
+
+
+def _mixer_slot_target(p):
+    _live_check_edit(stopped=True)
+    index = _live_index("mixer", p["track"])
+    if p.get("focus"):
+        if ui.isInPopupMenu():
+            raise _ClientError("Close the current menu before choosing a mixer slot")
+        mixer.setActiveTrack(index)
+        ui.showWindow(midi.widMixer)
+        ui.setFocused(midi.widMixer)
+    if mixer.trackNumber() != index:
+        raise _ClientError("Mixer insert selection changed")
+    return _studio_rack({"track": index})
+
+
+_HANDLERS["studio_mixer_slot_target"] = _mixer_slot_target
+
+
+def _mixer_effect_undo(p):
+    state = _playlist_history(p)
+    track = _live_index("mixer", p["track"])
+    slot = _live_number(p["slot"], "slot", 0, 9, True)
+    if (ui.isInPopupMenu() or not ui.getFocused(midi.widMixer)
+            or mixer.trackNumber() != track or state != p["expected"]
+            or p.get("confirmed_token") != _project_token()):
+        raise _ClientError("The mixer, project or undo history changed before rollback")
+    args = dict(index=track, slot=slot, expected_plugin="Fruity Balance", expected_count=2)
+    _live_plugin(args)
+    if ([round(plugins.getParamValue(i, track, slot, True), 8) for i in range(2)] != p["values"]
+            or round(mixer.getPluginMixLevel(track, slot), 5) != p["mix"]):
+        raise _ClientError("The inserted effect changed before rollback")
+    general.undoUp()
+    return {"requested": True}
+
+
+_HANDLERS["studio_mixer_effect_undo"] = _mixer_effect_undo

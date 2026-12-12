@@ -14,18 +14,11 @@ from typing import Literal
 from PIL import ImageOps
 
 from .bridge import call
+from .paths import settings_directory
 
 
 def _db():
-    from .windows import _wine_prefix
-
-    prefix = _wine_prefix()
-    settings = Path(
-        os.environ.get(
-            "FL_SETTINGS",
-            prefix / "drive_c/users/leb/Documents/Image-Line/FL Studio/Settings",
-        )
-    )
+    settings = settings_directory()
     return settings.parent / "Presets/Plugin database/Installed"
 
 
@@ -227,7 +220,18 @@ def fl_insert_plugin(preset: str, mixer: int | None = None) -> dict:
     _browser("check", **target)
     windows.confirm_popup()
     read = lambda: call("studio_rack", {"track": mixer}, timeout=35)
-    after = _wait(read, lambda r: r != before, seconds=35)
+    # FL can publish a generic Fruity Wrapper channel while a VST is
+    # constructing. Continue reads only, never replay the insertion.
+    def identified(rack):
+        if rack == before:
+            return False
+        if effect:
+            name = rack["slots"][before["slots"].index(None)]
+        else:
+            name = rack["plugin"]
+        return bool(name) and (_key(name) != "fruitywrapper" or _key(Path(preset).stem) == "fruitywrapper")
+
+    after = _wait(read, identified, seconds=35)
     if effect:
         slot = before["slots"].index(None)
         altered = [i for i in range(10) if before["slots"][i] != after["slots"][i]]

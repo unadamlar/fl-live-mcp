@@ -113,3 +113,15 @@ def test_live_render_validates_then_publishes_mix_and_stems(
         "Rendered.wav",
         "Rendered_Drums.wav",
     ]
+
+
+def test_locked_desktop_blank_menu_stops_before_click(monkeypatch):
+    from unittest.mock import Mock
+
+    session = Mock()
+    session.count_popups.return_value = 0
+    session.capture.return_value = Image.new("RGB", (439, 50))
+    monkeypatch.setattr(windows, "_kde_screen_locked", lambda: True)
+    with pytest.raises(RuntimeError, match="KDE desktop is locked"):
+        windows._open_menu(session, "File")
+    session.point.assert_not_called()

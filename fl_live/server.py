@@ -13,6 +13,8 @@ from .bridge import fl_status, operation
 WINDOW_TOOLS = {
     "fl_show_all_channels",
     "fl_insert_plugin",
+    "fl_insert_mixer_effect",
+    "fl_add_kontakt_instrument",
     "fl_import_wav",
     "fl_create_automation",
     "fl_automate_mixer",
@@ -21,6 +23,19 @@ WINDOW_TOOLS = {
     "fl_save_as",
     "fl_render_wav",
     "fl_ensure_piano_notes",
+    "fl_inspect_piano_notes",
+    "fl_replace_piano_notes",
+    "fl_rollback_piano_notes",
+    "fl_playlist_view",
+    "fl_playlist_watch_autosave",
+    "fl_playlist_edit_unsaved",
+    "fl_playlist_edit_group_unsaved",
+    "fl_rollback_playlist_edit_unsaved",
+    "fl_playlist_edit_and_save",
+    "fl_rollback_playlist_edit_and_save",
+    "fl_playlist_edit_group_and_save",
+    "fl_playlist_inspect_and_save",
+    "fl_probe_playlist_clip",
 }
 
 
@@ -50,7 +65,7 @@ class LockedTools:
 
 
 def build():
-    from . import curves, files, live, notes, recall, studio, windows
+    from . import curves, effect_slot, files, kontakt, live, notes, playlist, score, recall, studio, windows
 
     server = FastMCP(
         "FL Live",
@@ -62,7 +77,7 @@ def build():
     )
     server.tool(fl_status, annotations={"readOnlyHint": True})
     tools = LockedTools(server)
-    for module in (studio, live, files, windows, recall, curves, notes):
+    for module in (studio, live, files, windows, recall, curves, notes, playlist, score, effect_slot, kontakt):
         module.register(tools)
     return server
 
