@@ -30,7 +30,7 @@ def _starter_clip(stride: int, item_index: int, track: int, group: int) -> bytes
 @pytest.fixture(params=[60, 80, 88])
 def template(tmp_path: Path, request):
     stride = request.param
-    version = b"26.2.1.5875\0" if stride == 88 else b"25.2.5.5319\0"
+    version = {60: b"24.2.2.4649\0", 80: b"25.2.5.5319\0", 88: b"26.2.1.5875\0"}[stride]
     note = struct.Struct("<IHHIHHBBBBBBBB")
     points = struct.pack("<I", 2) + struct.pack("<ddf4s", 0, 0.2, 0, b"\0" * 4)
     points += struct.pack("<ddf4s", 4, 0.8, 0, b"\0" * 4)
@@ -48,6 +48,7 @@ def template(tmp_path: Path, request):
             (199, version),
             *(((172, b"\x00"),) if stride == 88 else ()),
             (28, b"\x01"),
+            (9, b"\x00"),
             (156, struct.pack("<I", 120018)),
             (146, b"\0" * 4),
             (216, struct.pack("<IIiIIi", 0, 0x40000005, 120018, 0, 0x40000006, 405)),
@@ -223,6 +224,61 @@ def test_build_song_preserves_unedited_notes_plugins_and_clips(template):
         == "Dummy Master"
     )
     assert check_template(str(template))["linked_playlist_tracks"][0]["target"] == 0
+
+
+def _song_mode(path):
+    image = read_image(str(path))
+    return image.payload(image.song_mode)
+
+
+def test_first_clips_after_clearing_playlist(template):
+    empty = template.with_name("empty.flp")
+    output = template.with_name("song.flp")
+    stride = inspect_file(str(template))["arrangements"][0]["record_bytes"]
+    clear = SongSpec.model_validate({"playlists": [{"mode": "replace"}]})
+    build_song_file(str(template), str(empty), clear)
+    report = check_template(str(empty))
+    assert not report["has_clip_record_example"]
+    assert report["unsupported_new_clip_arrangements"] == []
+    clips = [
+        {"kind": "pattern", "pattern": 1, "track": 1},
+        {"kind": "audio", "channel": 2, "track": 2},
+        {"kind": "automation", "channel": 3, "track": 3},
+    ]
+    for i, clip in enumerate(clips):
+        clip.update(start_beats=i * 4, length_beats=4)
+    spec = SongSpec.model_validate({"playlists": [{"clips": clips}]})
+    build_song_file(str(empty), str(output), spec)
+    assert inspect_file(str(output))["arrangements"][0]["record_bytes"] == stride
+    assert _song_mode(output) == b"\x01"
+    rows = inspect_file(str(output), "playlist")["clips"]
+    for row, clip in zip(rows, clips, strict=True):
+        assert clip.items() <= row.items()
+    assert inspect_file(str(empty), "playlist")["clips"] == []
+
+
+def test_unknown_build_needs_a_clip_example(template):
+    version = inspect_file(str(template))["fl_version"].encode()
+    template.write_bytes(template.read_bytes().replace(version, b"99.9.9.9999"))
+    clip = {
+        "kind": "pattern",
+        "pattern": 1,
+        "track": 2,
+        "start_beats": 0,
+        "length_beats": 4,
+    }
+    spec = SongSpec.model_validate({"playlists": [{"clips": [clip]}]})
+    populated = template.with_name("populated.flp")
+    build_song_file(str(template), str(populated), spec)
+    assert _song_mode(populated) == b"\x00"
+    empty = template.with_name("empty.flp")
+    clear = SongSpec.model_validate({"playlists": [{"mode": "replace"}]})
+    build_song_file(str(template), str(empty), clear)
+    assert check_template(str(empty))["unsupported_new_clip_arrangements"] == [0]
+    output = template.with_name("song.flp")
+    with pytest.raises(ValueError, match="playlist record"):
+        build_song_file(str(empty), str(output), spec)
+    assert not output.exists()
 
 
 def test_invalid_edit_leaves_no_output(template):

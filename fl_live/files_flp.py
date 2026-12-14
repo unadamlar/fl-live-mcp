@@ -34,12 +34,19 @@ CHANNEL_NEW, CHANNEL_SAMPLE = 64, 196
 ARRANGEMENT_NEW, ARRANGEMENT_NAME, PLAYLIST = 99, 241, 233
 TRACK_DATA, TRACK_NAME = 238, 239
 INSERT_NAME, INSERT_FLAGS = 204, 236
-PROJECT_TEMPO = 156
+SONG_MODE, PROJECT_TEMPO = 9, 156
 INITIAL_CONTROL_VALUES = 216
 TEMPO_CONTROL = 0x40000005
 INITIAL_CONTROL = struct.Struct("<IIi")
 AUDIO_KIND = 4
 PLACEABLE_STRIDES = {60, 80, 88}
+# Only for projects with no records to inspect. Even 24.2 builds differ.
+EMPTY_PLAYLIST_STRIDES = {
+    "24.2.2.4649": 60,
+    "24.2.99.4720": 80,
+    "25.2.5.5319": 80,
+    "26.2.1.5875": 88,
+}
 COMMON_CLIP_BYTES = bytes.fromhex("78 00 40 00 40 64 80 80")
 MAX_TICKS = 0xFFFFFFFF
 
@@ -82,6 +89,7 @@ class ProjectImage:
         self.patterns: dict[int, PatternEvents] = {}
         self.arrangements: dict[int, ArrangementEvents] = {}
         self.sample_events: dict[int, int] = {}
+        self.song_mode: int | None = None
         self.mixer: list[dict] = []
         self._index_events()
 
@@ -131,7 +139,9 @@ class ProjectImage:
                 insert_name = ""
             if self.mixer:
                 continue
-            if tag == PATTERN_NEW and channel is None and arrangement is None:
+            if tag == SONG_MODE:
+                self.song_mode = i
+            elif tag == PATTERN_NEW and channel is None and arrangement is None:
                 pattern = self.patterns.setdefault(
                     int.from_bytes(self.payload(i), "little"), PatternEvents(i)
                 )
@@ -167,6 +177,26 @@ class ProjectImage:
 
     def playlist_blob(self, arrangement: ArrangementEvents) -> bytes:
         return self.payload(arrangement.clips) if arrangement.clips is not None else b""
+
+    def playlist_layouts(self):
+        blobs = {i: self.playlist_blob(a) for i, a in self.arrangements.items()}
+        strides = {i: playlist_stride(b) for i, b in blobs.items() if b}
+        writable = {
+            i: size
+            if size in PLACEABLE_STRIDES and blobs[i][16:24] == COMMON_CLIP_BYTES
+            else None
+            for i, size in strides.items()
+        }
+        if not strides:
+            fallback = EMPTY_PLAYLIST_STRIDES.get(self.project.fl_version)
+        elif len(set(writable.values())) == 1:
+            fallback = next(iter(writable.values()))
+        else:
+            fallback = None
+        for i, arrangement in self.arrangements.items():
+            if i not in strides:
+                writable[i] = fallback if arrangement.clips is not None else None
+        return blobs, strides, writable
 
     def track_link(self, arrangement: ArrangementEvents, track: int) -> dict | None:
         raw = self.payload(arrangement.tracks[track])
@@ -405,11 +435,7 @@ def check_template(path: str) -> dict:
         for row in image.mixer
         if row["effects_enabled"] is False and (row["name"] or row["insert"] in loaded)
     ]
-    unsupported = []
-    for index, arrangement in image.arrangements.items():
-        blob = image.playlist_blob(arrangement)
-        if blob and playlist_stride(blob) not in PLACEABLE_STRIDES:
-            unsupported.append(index)
+    blobs, _, writable = image.playlist_layouts()
     return {
         "path": str(image.path),
         "fl_version": image.project.fl_version,
@@ -421,10 +447,10 @@ def check_template(path: str) -> dict:
             for ch in image.channels.values()
             if ch.sample_path
         ],
-        "unsupported_new_clip_arrangements": unsupported,
-        "has_clip_record_example": any(
-            image.playlist_blob(a) for a in image.arrangements.values()
-        ),
+        "unsupported_new_clip_arrangements": [
+            i for i, size in writable.items() if size is None
+        ],
+        "has_clip_record_example": any(blobs.values()),
         "automation_channels": [
             ch.index for ch in image.channels.values() if ch.is_automation
         ],
@@ -669,15 +695,15 @@ class SongEdit:
         _unique((edit.arrangement for edit in self.spec.playlists), "playlist edit")
         if not self.spec.playlists:
             return
-        blobs = {
-            i: self.image.playlist_blob(meta)
-            for i, meta in self.image.arrangements.items()
-        }
-        strides = {i: playlist_stride(blob) for i, blob in blobs.items() if blob}
-        observed_strides = set(strides.values())
-        common_stride = (
-            next(iter(observed_strides)) if len(observed_strides) == 1 else None
-        )
+        blobs, strides, writable = self.image.playlist_layouts()
+        # Stock templates in Pattern mode ignore the Playlist during export.
+        mode = self.image.song_mode
+        if (
+            mode is not None
+            and not strides
+            and any(edit.clips for edit in self.spec.playlists)
+        ):
+            self._put(mode, SONG_MODE, b"\x01")
         all_clip_ids = [
             struct.unpack_from("<I", blob, start + 32)[0]
             for arrangement, blob in blobs.items()
@@ -709,21 +735,11 @@ class SongEdit:
             )
             kept = self._move_and_remove(edit, records)
             if edit.clips:
-                source_stride = stride or common_stride
-                signature_source = blob or next(
-                    (
-                        b
-                        for index, b in blobs.items()
-                        if b and strides[index] == source_stride
-                    ),
-                    b"",
-                )
-                if (
-                    source_stride not in PLACEABLE_STRIDES
-                    or signature_source[16:24] != COMMON_CLIP_BYTES
-                ):
+                source_stride = writable[edit.arrangement]
+                if source_stride is None:
                     raise FlpError(
-                        "New clips need a known 60-, 80- or 88-byte playlist record in this FLP"
+                        "No supported playlist record for this arrangement. "
+                        "Place a clip in FL Studio and save the template first."
                     )
                 kept.extend(
                     self._new_record(clip, source_stride) for clip in edit.clips
@@ -901,6 +917,10 @@ class SongEdit:
                 raise FlpError(
                     f"Automation readback differs for channel {edit.channel}"
                 )
+        if self.image.song_mode in self.replace and (
+            output.song_mode is None or output.payload(output.song_mode) != b"\x01"
+        ):
+            raise FlpError("Song mode readback differs")
         for index, blob in self.playlist_payloads.items():
             actual_blob = output.playlist_blob(output.arrangements[index])
             rows = sum(clip.arrangement == index for clip in output.project.playlist)
